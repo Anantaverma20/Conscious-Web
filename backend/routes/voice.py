@@ -42,6 +42,18 @@ async def transcribe_voice(audio: UploadFile = File(...)):
     if not content or len(content) < 100:
         raise HTTPException(status_code=400, detail="Audio file too short or empty.")
 
+    # Modulate ToxMod voice safety gate (feature-flagged when MODULATE_API_KEY set)
+    if os.getenv("MODULATE_API_KEY", "").strip():
+        try:
+            from backend.services.modulate_client import analyze_audio_safety
+
+            is_safe, warning = analyze_audio_safety(content)
+            if not is_safe and warning:
+                logger.warning("[voice] Modulate ToxMod flagged audio: %s", warning)
+                return {"text": "", "safety_warning": warning, "blocked": True}
+        except Exception as e:
+            logger.warning("[voice] Modulate ToxMod check failed (proceeding): %s", e)
+
     minimax_key = _get_minimax_key()
     openai_key = _get_openai_key()
     if not minimax_key and not openai_key:
@@ -51,10 +63,12 @@ async def transcribe_voice(audio: UploadFile = File(...)):
         )
 
     buf = io.BytesIO(content)
+    buf.name = "audio.webm"  # Required for API to recognize format
     text = None
     try:
         if minimax_key:
             try:
+                buf.seek(0)
                 client = OpenAI(
                     api_key=minimax_key,
                     base_url="https://api.minimax.io/v1",
@@ -71,6 +85,7 @@ async def transcribe_voice(audio: UploadFile = File(...)):
 
         if text is None and openai_key:
             buf.seek(0)
+            buf.name = "audio.webm"
             client = OpenAI(api_key=openai_key)
             transcript = client.audio.transcriptions.create(
                 model="whisper-1",
@@ -84,6 +99,17 @@ async def transcribe_voice(audio: UploadFile = File(...)):
                 status_code=503,
                 detail="Transcription failed. If using MiniMax, ensure the API supports audio/transcriptions; otherwise set OPENAI_API_KEY for Whisper fallback.",
             )
+        # Text-based safety gate on transcribed content (Modulate is placeholder; Fastino checks text)
+        if text and os.getenv("FASTINO_API_KEY", "").strip():
+            try:
+                from backend.services.fastino_client import classify_safety
+
+                category, _ = classify_safety(text, threshold=0.7)
+                if category in ("harmful", "prompt_injection", "hate_speech", "harassment"):
+                    logger.warning("[voice] Transcribed command blocked: category=%s", category)
+                    return {"text": "", "safety_warning": f"Command flagged as {category}. Safe Browsing Mode prevented execution.", "blocked": True}
+            except Exception as e:
+                logger.warning("[voice] Safety check failed (proceeding): %s", e)
         return {"text": text}
     except HTTPException:
         raise

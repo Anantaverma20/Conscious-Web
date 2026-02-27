@@ -1,7 +1,7 @@
 (() => {
-  const sidebar = window.__interestLensSidebar;
+  const sidebar = window.__consciousWebSidebar;
   if (!sidebar) {
-    console.log("Lucid Browsing: Waiting for sidebar...");
+    console.log("Conscious Web: Waiting for sidebar...");
     return;
   }
   if (sidebar._initialized) return;
@@ -84,7 +84,7 @@
     return new Promise((resolve, reject) => {
       try {
         chrome.runtime.sendMessage(
-          { type: "interestlens:scrape", url, refreshCache },
+          { type: "consciousweb:scrape", url, refreshCache },
           (response) => {
             if (chrome.runtime.lastError) {
               reject(new Error(normalizeExtensionError(chrome.runtime.lastError.message)));
@@ -110,7 +110,7 @@
         const url = window.location.href || "";
         const content = (mainContent || "").trim().slice(0, 15000);
         chrome.runtime.sendMessage(
-          { type: "interestlens:verify-truth", url, content, includeScreenshot },
+          { type: "consciousweb:verify-truth", url, content, includeScreenshot },
           (response) => {
             if (chrome.runtime.lastError) {
               reject(new Error(normalizeExtensionError(chrome.runtime.lastError.message)));
@@ -129,6 +129,32 @@
     });
   };
 
+  const requestDeepResearch = (claim) => {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ type: "consciousweb:deep-research", claim }, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(normalizeExtensionError(chrome.runtime.lastError.message)));
+          return;
+        }
+        if (!response || !response.ok) reject(new Error(response?.detail || response?.error || "Deep research failed"));
+        else resolve(response);
+      });
+    });
+  };
+
+  const pollDeepResearch = (taskId) => {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ type: "consciousweb:deep-research-poll", task_id: taskId }, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+        if (!response || !response.ok) reject(new Error(response?.error || "Poll failed"));
+        else resolve(response.data);
+      });
+    });
+  };
+
   const renderTruthReport = (data) => {
     clearBody();
     if (!sidebar.body) return;
@@ -139,7 +165,7 @@
     else if (score < 40) band = "il-truth-low";
     const scoreLabel = score >= 70 ? "High trust" : score >= 40 ? "Mixed" : "Low trust / Misinformation";
     let claimsHtml = claims
-      .map((c) => {
+      .map((c, idx) => {
         const verdict = (c.verdict || "Unverified").toString();
         const claimEsc = (c.claim || "").replace(/</g, "&lt;").replace(/"/g, "&quot;");
         const explEsc = (c.explanation || "").replace(/</g, "&lt;").replace(/"/g, "&quot;");
@@ -148,11 +174,15 @@
         if (verdict === "True") icon = ICONS.check;
         else if (verdict === "False") icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
         const linkPart = src ? `<a href="${src}" target="_blank" rel="noopener" class="il-truth-source">Source</a>` : "";
-        return `<div class="il-truth-claim il-truth-verdict-${verdict.toLowerCase()}">
+        const deepResearchBtn = verdict === "Unverified"
+          ? `<button type="button" class="il-deep-research-btn" data-claim-idx="${idx}">Deep Research</button>`
+          : "";
+        return `<div class="il-truth-claim il-truth-verdict-${verdict.toLowerCase()}" data-claim-idx="${idx}">
           <div class="il-truth-claim-icon">${icon}</div>
           <div class="il-truth-claim-body">
             <div class="il-truth-claim-text">${claimEsc}</div>
             <div class="il-truth-claim-meta">${explEsc} ${linkPart}</div>
+            ${deepResearchBtn ? `<div class="il-truth-claim-actions">${deepResearchBtn}</div>` : ""}
           </div>
         </div>`;
       })
@@ -172,6 +202,71 @@
         </div>
       </div>
     `;
+    sidebar._lastTruthClaims = claims;
+    sidebar.body.querySelectorAll(".il-deep-research-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const idx = parseInt(btn.getAttribute("data-claim-idx"), 10);
+        const claim = sidebar._lastTruthClaims && sidebar._lastTruthClaims[idx] ? sidebar._lastTruthClaims[idx].claim : "";
+        if (!claim) return;
+        btn.disabled = true;
+        btn.textContent = "Starting...";
+        try {
+          const res = await requestDeepResearch(claim);
+          const taskId = res.task_id;
+          const viewUrl = res.view_url || "";
+          if (!taskId) { btn.textContent = "Deep Research"; btn.disabled = false; return; }
+          btn.textContent = "Researching... (5-10 min)";
+          // Show that research started; add link to Yutori if available
+          if (viewUrl) {
+            const claimCard = btn.closest(".il-truth-claim");
+            if (claimCard) {
+              const linkEl = document.createElement("a");
+              linkEl.href = viewUrl;
+              linkEl.target = "_blank";
+              linkEl.rel = "noopener";
+              linkEl.className = "il-deep-research-link";
+              linkEl.textContent = "View progress in Yutori →";
+              claimCard.querySelector(".il-truth-claim-body")?.appendChild(linkEl);
+            }
+          }
+          const poll = async () => {
+            try {
+              const pollData = await pollDeepResearch(taskId);
+              if (pollData && pollData.status === "succeeded") {
+                btn.textContent = "Done";
+                btn.disabled = true;
+                const struct = pollData.structured_result;
+                const result = Array.isArray(struct) ? struct : pollData.result;
+                if (result) {
+                  const claimCard = btn.closest(".il-truth-claim");
+                  if (claimCard) {
+                    const extra = document.createElement("div");
+                    extra.className = "il-deep-research-result";
+                    extra.innerHTML = "<strong>Deep research result:</strong> " + (typeof result === "string" ? result : JSON.stringify(result)).slice(0, 500);
+                    claimCard.querySelector(".il-truth-claim-body")?.appendChild(extra);
+                  }
+                }
+                return;
+              }
+              if (pollData && (pollData.status === "queued" || pollData.status === "running")) {
+                setTimeout(poll, 30000);
+              } else {
+                btn.textContent = "Deep Research";
+                btn.disabled = false;
+              }
+            } catch (e) {
+              btn.textContent = "Deep Research";
+              btn.disabled = false;
+            }
+          };
+          setTimeout(poll, 15000);  // First poll at 15s, then 30s on subsequent polls
+        } catch (e) {
+          btn.textContent = "Deep Research";
+          btn.disabled = false;
+          setAutomateStatus(e?.message || "Deep research failed", true);
+        }
+      };
+    });
   };
 
   // Single DOM pass: page structure (for automation) + main post content (for summaries).
@@ -307,7 +402,7 @@
     return new Promise((resolve, reject) => {
       try {
         const { pageContext, mainContent } = getPageContextAndMainContent(command);
-        const payload = { type: "interestlens:automate", url, command, pageContext, mainContent };
+        const payload = { type: "consciousweb:automate", url, command, pageContext, mainContent };
         if (Array.isArray(conversation) && conversation.length > 0) payload.conversation = conversation;
         chrome.runtime.sendMessage(payload, (response) => {
           if (chrome.runtime.lastError) {
@@ -361,13 +456,18 @@
       appendMessage("assistant", assistantText);
       setAutomateStatus(chatMessagesList.length > 0 ? "" : "Script run on this page.");
     } catch (e) {
+      const errMsg = e?.message || "Automation failed";
       if (isFollowUp) {
         chatMessagesList.pop();
         if (sidebar.chatMessages && sidebar.chatMessages.lastElementChild?.classList.contains("il-chat-user")) {
           sidebar.chatMessages.lastElementChild.remove();
         }
       }
-      setAutomateStatus(e?.message || "Automation failed", true);
+      if (errMsg.toLowerCase().includes("safe browsing") || errMsg.toLowerCase().includes("flagged")) {
+        if (!isFollowUp) appendMessage("user", command);
+        appendMessage("assistant", "Safe Browsing Mode blocked this command: " + errMsg);
+      }
+      setAutomateStatus(errMsg, true);
     }
   };
 
@@ -418,6 +518,35 @@
   if (sidebar.verifyScreenshotBtn) {
     sidebar.verifyScreenshotBtn.onclick = () => runVerifyTruth(true);
   }
+  const requestScoutCreate = (url, query, intervalSeconds) => {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(
+        { type: "consciousweb:scout-create", url, query, interval_seconds: intervalSeconds },
+        (response) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(normalizeExtensionError(chrome.runtime.lastError.message)));
+            return;
+          }
+          if (!response || !response.ok) reject(new Error(response?.detail || response?.error || "Scout create failed"));
+          else resolve(response);
+        }
+      );
+    });
+  };
+  if (sidebar.watchBtn) {
+    sidebar.watchBtn.onclick = async () => {
+      const query = window.prompt("What should we monitor? (e.g. 'alert when this article is updated' or 'new jobs posted')");
+      if (!query || !query.trim()) return;
+      setAutomateStatus("Creating scout...");
+      try {
+        const res = await requestScoutCreate(window.location.href || "", query.trim(), 86400);
+        const scout = res.data;
+        setAutomateStatus(scout?.id ? "Watching! Scout ID: " + scout.id.slice(0, 8) + "..." : "Scout created.");
+      } catch (e) {
+        setAutomateStatus(e?.message || "Scout failed", true);
+      }
+    };
+  }
   if (sidebar.automateRunBtn) {
     sidebar.automateRunBtn.onclick = () => runAutomation();
   }
@@ -441,10 +570,21 @@
         voiceRecording.recorder.onstop = async () => {
           stream.getTracks().forEach((t) => t.stop());
           const blob = new Blob(voiceRecording.chunks, { type: "audio/webm" });
+          if (blob.size < 100) {
+            setAutomateStatus("Record at least 1 second of audio.", true);
+            return;
+          }
           setAutomateStatus("Processing...");
+          // Base64 transfer: Blob/ArrayBuffer don't serialize reliably across extension contexts
           const buf = await blob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = "";
+          for (let i = 0; i < bytes.length; i += 8192) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+          }
+          const base64 = btoa(binary);
           chrome.runtime.sendMessage(
-            { type: "interestlens:voice-transcribe", audio: buf, filename: "audio.webm" },
+            { type: "consciousweb:voice-transcribe", audioBase64: base64, filename: "audio.webm" },
             (response) => {
               if (chrome.runtime.lastError) {
                 setAutomateStatus(normalizeExtensionError(chrome.runtime.lastError.message), true);
@@ -452,6 +592,10 @@
               }
               if (!response || !response.ok) {
                 setAutomateStatus(response?.detail || response?.error || "Transcription failed", true);
+                return;
+              }
+              if (response.blocked && response.safety_warning) {
+                setAutomateStatus(response.safety_warning, true);
                 return;
               }
               const text = (response.text != null ? String(response.text) : "").trim();
@@ -480,7 +624,7 @@
 
   try {
     chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
-      if (msg?.type === "interestlens:toggle-sidebar") {
+      if (msg?.type === "consciousweb:toggle-sidebar") {
         if (sidebar.toggle) sidebar.toggle();
         respond({ ok: true });
         return true;

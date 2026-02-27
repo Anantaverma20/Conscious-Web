@@ -1,1 +1,1 @@
-# Browserbase: scraper and API components for Lucid Browsing.
+# Browserbase: scraper and API components for Conscious Web.

@@ -2,6 +2,7 @@
 POST /verify: News Truth – extract claims (Bem or Gemini), Fact Hunter search, Truth Judge, aggregate score.
 """
 import logging
+import os
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
@@ -9,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from backend import config
-from backend.agents.truth.fact_hunter import search_claim
+from backend.agents.truth.fact_hunter import deep_research_claim, get_deep_research_result, search_claim
 from backend.agents.truth.judge import judge_claim
 from backend.services.bem_client import extract_claims, flatten_and_filter_claims
 
@@ -30,6 +31,9 @@ class ClaimResult(BaseModel):
     confidence: int
     explanation: str
     source_url: str | None
+    jury_unanimous: bool | None = None
+    gemini_verdict: str | None = None
+    reka_verdict: str | None = None
 
 
 class VerifyResponse(BaseModel):
@@ -103,6 +107,9 @@ async def verify(request: VerifyRequest) -> VerifyResponse:
                     confidence=judge_out["confidence"],
                     explanation=judge_out["explanation"],
                     source_url=judge_out.get("source_url"),
+                    jury_unanimous=judge_out.get("jury_unanimous"),
+                    gemini_verdict=judge_out.get("gemini_verdict"),
+                    reka_verdict=judge_out.get("reka_verdict"),
                 )
             )
         except Exception as e:
@@ -114,9 +121,96 @@ async def verify(request: VerifyRequest) -> VerifyResponse:
                     confidence=0,
                     explanation=f"Search or judge failed: {str(e)[:150]}",
                     source_url=None,
+                    jury_unanimous=None,
+                    gemini_verdict=None,
+                    reka_verdict=None,
                 )
             )
 
     # 3) Aggregate score and return
     score = _compute_page_trust_score([r.model_dump() for r in results])
     return VerifyResponse(page_trust_score=score, claims=results)
+
+
+class DeepResearchRequest(BaseModel):
+    claim: str = Field(..., description="Factual claim to research deeply")
+
+
+@router.get("/health/truth")
+async def health_truth():
+    """
+    Diagnostic: which Truth services are configured (no keys exposed).
+    Call ensure_truth_config first so values are fresh. Helps debug 503 "Yutori not configured".
+    """
+    try:
+        config.ensure_truth_config()
+    except RuntimeError:
+        pass  # Return status even if required keys missing
+    return {
+        "yutori_enabled": config.is_yutori_enabled(),
+        "tavily_enabled": bool(config.TAVILY_API_KEY),
+        "reka_enabled": config.is_reka_enabled(),
+        "reka_vision_enabled": config.is_reka_enabled(),  # video fact-check uses same key
+        "fastino_enabled": config.is_fastino_enabled(),
+        "yutori_key_in_env": bool(os.getenv("YUTORI_API_KEY", "").strip()),
+    }
+
+
+@router.post("/verify/deep-research")
+async def start_deep_research(request: DeepResearchRequest):
+    """
+    Start a deep research task for a claim via Yutori Research API.
+    Returns task_id and view_url immediately. Poll GET /verify/deep-research/{task_id} for results (5-10 min).
+    """
+    try:
+        config.ensure_truth_config()
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+    # Check both os.getenv and config (config is lazy-loaded; os.getenv is authoritative for .env)
+    yutori_key = os.getenv("YUTORI_API_KEY", "").strip() or (config.YUTORI_API_KEY or "")
+    if not yutori_key:
+        logger.warning(
+            "[deep-research] Yutori not configured: YUTORI_API_KEY missing. "
+            "Restart backend after adding YUTORI_API_KEY to .env"
+        )
+        raise HTTPException(status_code=503, detail="Yutori API not configured. Set YUTORI_API_KEY for deep research.")
+
+    claim = (request.claim or "").strip()
+    if not claim:
+        raise HTTPException(status_code=400, detail="Claim is required.")
+
+    result = deep_research_claim(claim)
+    if not result:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to start deep research task. Check backend logs. Yutori Research may be slow—try again or check api.yutori.com.",
+        )
+
+    return {
+        "task_id": result.get("task_id", ""),
+        "view_url": result.get("view_url", ""),
+        "status": result.get("status", "queued"),
+    }
+
+
+@router.get("/verify/deep-research/{task_id}")
+async def poll_deep_research(task_id: str):
+    """
+    Poll Yutori Research for task status and results.
+    Returns {status, result, structured_result, citations, view_url} when succeeded.
+    """
+    try:
+        config.ensure_truth_config()
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+    yutori_key = os.getenv("YUTORI_API_KEY", "").strip() or (config.YUTORI_API_KEY or "")
+    if not yutori_key:
+        raise HTTPException(status_code=503, detail="Yutori API not configured.")
+
+    result = get_deep_research_result(task_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Task not found or error fetching status.")
+
+    return result

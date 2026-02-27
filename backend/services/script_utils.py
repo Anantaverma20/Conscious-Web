@@ -58,7 +58,8 @@ def strip_trailing_prose(script: str) -> str:
         and not re.match(r"^\s*[A-Z][a-z]+\s+[a-z]+\s+[a-z]+", ln)
     ]
     script = "\n".join(lines).strip()
-    if re.match(r"^[\s;]*$", script):
+    # Keep single ";" as valid no-op script; only treat truly empty as empty
+    if not script or re.match(r"^\s+$", script):
         return ""
     return script
 

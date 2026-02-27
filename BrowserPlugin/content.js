@@ -3,10 +3,10 @@
   const cleanup = () => {
     // Remove by various IDs and selectors that old versions might use
     const selectorsToRemove = [
-      '#interestlens-sidebar-host',
-      '[data-interestlens-sidebar]',
-      '[id*="interestlens"]',
-      '#interestlens-page-style'
+      '#consciousweb-sidebar-host',
+      '[data-consciousweb-sidebar]',
+      '[id*="consciousweb"]',
+      '#consciousweb-page-style'
     ];
     
     selectorsToRemove.forEach(selector => {
@@ -16,17 +16,17 @@
     });
     
     // Clean up any global references
-    if (window.__interestLensSidebar) {
+    if (window.__consciousWebSidebar) {
       try {
-        if (window.__interestLensSidebar.observer) {
-          window.__interestLensSidebar.observer.disconnect();
+        if (window.__consciousWebSidebar.observer) {
+          window.__consciousWebSidebar.observer.disconnect();
         }
       } catch (e) {}
-      window.__interestLensSidebar = null;
+      window.__consciousWebSidebar = null;
     }
     
     // Clear old markers
-    delete window.__interestLensSidebar_v2__;
+    delete window.__consciousWebSidebar_v2__;
   };
   
   cleanup();
@@ -50,7 +50,8 @@
     shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     camera: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
     warning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
-    empty: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`
+    empty: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+    watch: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`
   };
 
   // State
@@ -59,8 +60,8 @@
 
   // Create main container
   const host = document.createElement("div");
-  host.id = "interestlens-sidebar-host";
-  host.setAttribute("data-interestlens-sidebar", "v3");
+  host.id = "consciousweb-sidebar-host";
+  host.setAttribute("data-consciousweb-sidebar", "v3");
   
   // Create collapse toggle button (always visible)
   const toggleBtn = document.createElement("button");
@@ -120,10 +121,11 @@
   header.className = "il-header";
   header.innerHTML = `
     <div class="il-logo"><img src="${chrome.runtime.getURL("icons/icon48.png")}" alt="" class="il-logo-img" /></div>
-    <div class="il-title">Lucid Browsing</div>
+    <div class="il-title">Conscious Web</div>
     <div class="il-header-actions">
       <button class="il-btn" id="il-verify-truth-btn" type="button" aria-label="Verify Truth" title="Verify Truth (page)">${ICONS.shield}</button>
       <button class="il-btn" id="il-verify-screenshot-btn" type="button" aria-label="Verify screenshot" title="Verify screenshot">${ICONS.camera}</button>
+      <button class="il-btn" id="il-watch-btn" type="button" aria-label="Watch page" title="Watch this page for updates">${ICONS.watch}</button>
       <button class="il-btn" id="il-refresh-btn" type="button" aria-label="Refresh">${ICONS.refresh}</button>
     </div>
   `;
@@ -157,7 +159,7 @@
 
   // Page margin style
   const pageStyle = document.createElement("style");
-  pageStyle.id = "interestlens-page-style";
+  pageStyle.id = "consciousweb-page-style";
   pageStyle.textContent = `
     body { margin-right: 360px !important; transition: margin-right 0.3s ease; }
   `;
@@ -208,6 +210,7 @@
   const refreshBtn = shadowRoot.getElementById("il-refresh-btn");
   const verifyTruthBtn = shadowRoot.getElementById("il-verify-truth-btn");
   const verifyScreenshotBtn = shadowRoot.getElementById("il-verify-screenshot-btn");
+  const watchBtn = shadowRoot.getElementById("il-watch-btn");
 
   const chatMessages = shadowRoot.getElementById("il-chat-messages");
   const automateInput = shadowRoot.getElementById("il-automate-input");
@@ -215,13 +218,14 @@
   const automateVoiceBtn = shadowRoot.getElementById("il-automate-voice");
   const automateStatus = shadowRoot.getElementById("il-automate-status");
 
-  window.__interestLensSidebar = {
+  window.__consciousWebSidebar = {
     host,
     shadowRoot,
     body,
     refreshBtn,
     verifyTruthBtn,
     verifyScreenshotBtn,
+    watchBtn,
     toggleBtn,
     chatMessages,
     automateInput,

@@ -2,6 +2,8 @@
 Bem.ai client for News Truth: extract claims, is_opinion, entities from URL or image.
 When BEM_API_KEY is set, attempts Bem API (async/webhook in practice); falls back to
 Gemini extraction from text or image so the feature works without Bem.
+Content-based routing: video URLs (YouTube, Instagram, etc.) → Reka Vision; images → Bem/Gemini;
+text/URL → Fastino/Bem/Gemini.
 """
 import base64
 import json
@@ -13,6 +15,29 @@ from backend import config
 
 logger = logging.getLogger(__name__)
 
+# URL patterns for video pages; backend routes these to Reka Vision
+VIDEO_URL_PATTERNS = (
+    r"youtube\.com/watch",
+    r"youtu\.be/",
+    r"instagram\.com/reel",
+    r"instagram\.com/reels/",
+    r"instagram\.com/p/",
+    r"tiktok\.com/",
+    r"twitter\.com/.*/video",
+    r"x\.com/.*/video",
+    r"facebook\.com/.*/videos",
+    r"fb\.watch/",
+    r"vimeo\.com/",
+)
+
+
+def _is_video_url(url: str) -> bool:
+    """True if URL is a known video page (YouTube, Instagram, TikTok, etc.)."""
+    if not url or not url.strip():
+        return False
+    lower = url.lower()
+    return any(re.search(p, lower) for p in VIDEO_URL_PATTERNS)
+
 # JSON schema shape for extraction output (one or more items)
 TRUTH_EXTRACTION_SCHEMA = {
     "items": [
@@ -23,6 +48,46 @@ TRUTH_EXTRACTION_SCHEMA = {
         }
     ]
 }
+
+
+def _extract_with_fastino_text(text: str) -> list[dict[str, Any]] | None:
+    """Use Fastino GLiNER-2 to extract claims from text. Returns None if not configured or fails."""
+    if not config.is_fastino_enabled():
+        return None
+    try:
+        from backend.services.fastino_client import extract_claims_structured, extract_entities
+
+        items = extract_claims_structured(text)
+        if not items:
+            # Fallback: use entity extraction to at least get entities, then treat whole text as one claim
+            entities_map = extract_entities(text)
+            all_entities = []
+            for vals in entities_map.values():
+                if isinstance(vals, list):
+                    all_entities.extend(v for v in vals if isinstance(v, str))
+            if all_entities or len(text) > 100:
+                return [{"claims": [text[:2000]], "is_opinion": False, "entities": all_entities[:20]}]
+            return None
+
+        # Convert Fastino format {claim, is_opinion, entities} to Bem format {claims, is_opinion, entities}
+        out = []
+        for item in items:
+            claim = item.get("claim", "").strip()
+            if not claim:
+                continue
+            ents = item.get("entities", [])
+            if isinstance(ents, str):
+                ents = [e.strip() for e in ents.split(",") if e.strip()]
+            elif not isinstance(ents, list):
+                ents = []
+            is_op = item.get("is_opinion", False)
+            if isinstance(is_op, str):
+                is_op = is_op.lower() in ("true", "1", "yes")
+            out.append({"claims": [claim], "is_opinion": is_op, "entities": ents})
+        return out if out else None
+    except Exception as e:
+        logger.warning("Fastino extraction failed: %s", e)
+        return None
 
 
 def _extract_with_gemini_text(text: str) -> list[dict[str, Any]]:
@@ -163,6 +228,20 @@ def _try_bem_image(image_bytes: bytes, filename: str = "image.png") -> list[dict
         return None
 
 
+def _extract_with_reka_vision(video_url: str) -> list[dict[str, Any]] | None:
+    """Use Reka Vision to extract claims from video (audio + visual). Returns None if not configured or fails."""
+    if not config.is_reka_enabled():
+        return None
+    try:
+        from backend.services.reka_vision_client import extract_claims_from_video
+
+        items = extract_claims_from_video(video_url)
+        return items if items else None
+    except Exception as e:
+        logger.warning("Reka Vision extraction failed: %s", e)
+        return None
+
+
 def _try_bem_url(url: str) -> list[dict[str, Any]] | None:
     """Try Bem API with URL. Returns None if not configured or async/error."""
     if not config.BEM_API_KEY:
@@ -216,6 +295,7 @@ def extract_claims(
 ) -> list[dict[str, Any]]:
     """
     Extract structured items (claims, is_opinion, entities) from URL, text content, or image.
+    Content-based routing: video URL → Reka Vision; image → Bem/Gemini; text/URL → Fastino/Bem/Gemini.
     Returns list of dicts with keys: claims (list[str]), is_opinion (bool), entities (list[str]).
     """
     if image_base64:
@@ -223,14 +303,32 @@ def extract_claims(
             image_bytes = base64.b64decode(image_base64)
         except Exception:
             image_bytes = None
+
+    # 1) Video URL → Reka Vision (extension sends page URL; backend detects video and routes)
+    if url and _is_video_url(url):
+        if config.is_reka_enabled():
+            logger.info("Reka Vision: detected video URL, extracting claims via Reka: %s", url[:80])
+            items = _extract_with_reka_vision(url)
+            if items and len(items) > 0:
+                return items
+            logger.warning("Reka Vision: extraction returned empty, falling back to content")
+        else:
+            logger.warning("Reka Vision: video URL detected but REKA_API_KEY not set; add to .env for video fact-check")
+        # Reka failed or not configured: fall back to caption/content if available
+        if content and content.strip():
+            pass  # fall through to content extraction below
+        else:
+            return []
+
+    # 2) Image (screenshot) → Bem or Gemini
     if image_bytes:
-        # Prefer Bem for image if configured
         items = _try_bem_image(image_bytes)
         if items is not None and len(items) > 0:
             return items
         return _extract_with_gemini_image(image_bytes)
+
+    # 3) Non-video URL → Bem (fetch HTML) or fetch + Gemini
     if url and (content is None or not content.strip()):
-        # Try Bem with URL (fetch inside)
         items = _try_bem_url(url)
         if items is not None and len(items) > 0:
             return items
@@ -243,13 +341,30 @@ def extract_claims(
                 content = r.text
                 # Strip HTML tags roughly for Gemini
                 if "<" in content:
-                    import re
                     content = re.sub(r"<[^>]+>", " ", content)
                     content = re.sub(r"\s+", " ", content).strip()[:15000]
         except Exception as e:
             logger.warning("Fetch URL for extraction failed: %s", e)
+
+    # 4) Text content (from page or caption) → Fastino or Gemini
     if content and content.strip():
-        return _extract_with_gemini_text(content[:15000])
+        # Cap content to avoid API limits (Fastino, Gemini) and timeouts
+        content = content[:8000].strip()
+        if not content:
+            return []
+        # PII redaction before sending to external APIs (skip if Fastino fails)
+        try:
+            from backend.services.fastino_client import redact_content_pii
+
+            content = redact_content_pii(content)
+        except Exception:
+            pass  # use content as-is
+
+        # Fastino (if configured) -> Gemini fallback
+        items = _extract_with_fastino_text(content)
+        if items is not None and len(items) > 0:
+            return items
+        return _extract_with_gemini_text(content)
     return []
 
 

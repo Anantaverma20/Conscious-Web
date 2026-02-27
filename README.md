@@ -1,28 +1,71 @@
-# Lucid Browsing
+# Conscious Web
 
-A Chrome extension that helps you browse with clarity: scrape and score article links, automate page actions with natural language, and speak commands using voice (MiniMax or OpenAI Whisper).
+A Chrome extension that helps you browse with clarity: scrape and score article links, automate page actions with natural language, fact-check content (including videos), speak commands with voice, and optionally save to Gmail, Google Docs, and more.
 
 ## Features
 
-- **Sidebar** – Toggle a sidebar on any page to see article links and run commands.
-- **Scraping** – Fetches and scores article links from the current page (Browserbase + optional Redis cache).
-- **Automation** – Describe what you want in plain English (e.g. “Click the login button”, “Hide the weather card”); the backend generates and validates a script, then the extension runs it on the page.
-- **Voice** – Use the microphone button to speak a command; audio is sent to the backend, transcribed with MiniMax (if `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` is set) or OpenAI Whisper, and the text is filled into the command box. Click **Run** (or press Enter) to execute.
-- **Optional integrations** – Composio bridge for Gmail, Google Docs/Sheets, Notion, Calendar, etc., when you explicitly ask (e.g. “Save this to a Google Doc”).
+### Sidebar
+- **Toggle sidebar** on any page with `Ctrl+Shift+S` (Windows) / `Cmd+Shift+S` (Mac)
+- **Light/dark mode** – follows system preference
+- Central hub for scraping, automation, fact-checking, and chat
 
-## Project structure
+### Scraping
+- **Article links** – Fetches and scores links from the current page (Browserbase + optional Redis cache)
+- **Caching** – Redis cache for faster repeat visits
+
+### Browser Automation
+- **Natural language commands** – Describe what you want in plain English:
+  - *"Click the login button"*
+  - *"Hide the weather card"*
+  - *"Remove all shorts from my YouTube feed"*
+  - *"Remove ads from this page"*
+- **Self-evolving agent** – On script failure, the system retries with error feedback (Planner → Writer → Daytona validation)
+- **Safe Browsing Mode** – Guardrails block truly destructive commands (e.g. "remove everything") while allowing targeted removals (remove shorts, ads, sidebars)
+
+### News Truth (Fact-Check)
+- **Verify page, screenshot, or video** – Content-based routing:
+  - **Video URLs** (YouTube, Instagram, TikTok, etc.) → Reka Vision extracts claims from audio + visuals
+  - **Screenshot** → Bem or Gemini image extraction
+  - **Text/Caption** → Fastino or Gemini text extraction
+- **Fact Hunter** – Searches trusted sources (Reuters, AP, BBC, etc.) via Tavily
+- **Truth Judge** – Multi-model jury (Gemini + Reka) returns verdicts: True / False / Unverified
+- **Page trust score** – 0–100 aggregate
+- **Deep Research** – Yutori Research API for in-depth claim investigation (5–10 min); poll for results
+
+### Scout
+- **Watch pages** – Create scouts to monitor URLs (e.g. "alert when article updated")
+- **Yutori Scouting API** – Periodic checks, webhook notifications
+- **Email alerts** – Optional Composio webhook for email when changes detected
+
+### Voice
+- **Speech-to-text** – Microphone button sends audio to backend
+- **Transcription** – MiniMax (preferred) or OpenAI Whisper
+- **Safety check** – Fastino classifies voice input before execution
+
+### Composio Bridge (Optional)
+- **Save to external apps** – When you explicitly ask:
+  - Gmail – Draft or send emails
+  - Google Docs – Create or append summaries
+  - Google Sheets – Add rows
+  - Google Calendar – Create events
+  - Notion – Create pages
+- **Chat follow-up** – In multi-turn chat, DOM commands (remove, hide) run automation; save/email requests run Composio
+
+## Project Structure
 
 ```
-├── backend/                 # FastAPI app (port 8001): automate, scrape, voice
-│   ├── agents/automation/   # Planner, writer, checker, validator, executor
-│   ├── routes/              # automate, scrape, voice (MiniMax / Whisper)
-│   └── services/            # Composio, headless browser, Daytona sandbox
-├── Browserbase/             # Scraper API (port 8000) – optional separate service
+├── backend/                 # FastAPI app (port 8001)
+│   ├── agents/
+│   │   ├── automation/      # Planner, writer, checker, validator (ADK)
+│   │   └── truth/           # Fact Hunter, Judge (Gemini + Reka)
+│   ├── routes/              # automate, scrape, voice, verify, scout
+│   └── services/            # Composio, Bem, Reka Vision, Fastino, Yutori, Daytona
+├── Browserbase/             # Scraper API (port 8000) – optional
 ├── BrowserPlugin/           # Chrome extension (manifest v3)
-│   ├── icons/               # Extension icons (16, 48, 128)
+│   ├── icons/               # 16, 48, 128
 │   ├── background.js        # Service worker (API calls, voice upload)
 │   ├── content.js           # Injects sidebar
-│   └── sidebar.js            # UI logic, scrape, automate, voice recording
+│   └── sidebar.js           # UI logic, scrape, automate, verify, voice
 ├── .env.example             # Copy to .env and fill in keys
 ├── run_backend.bat          # Start backend on 8001
 └── run_scraper.bat          # Start Browserbase scraper on 8000
@@ -31,15 +74,15 @@ A Chrome extension that helps you browse with clarity: scrape and score article 
 ## Prerequisites
 
 - **Python 3.10+** and a virtual environment
-- **Chrome** (or Chromium-based browser) for the extension
+- **Chrome** (or Chromium-based browser)
 - API keys (see [Environment](#environment))
 
 ## Setup
 
 1. **Clone and enter the repo**
    ```bash
-   git clone https://github.com/Anantaverma20/Lucid-Browsing.git
-   cd Lucid-Browsing
+   git clone https://github.com/Anantaverma20/Conscious-Web.git
+   cd Conscious-Web
    ```
 
 2. **Create a virtual environment and install dependencies**
@@ -57,11 +100,12 @@ A Chrome extension that helps you browse with clarity: scrape and score article 
    - Fill in at least:
      - `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID` (scraping)
      - `GOOGLE_API_KEY` (Gemini, for automation)
-     - `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` and/or `OPENAI_API_KEY` (optional: **voice transcription**; MiniMax tried first, then Whisper. OpenAI also used for ad removal.)
-   - See `.env.example` for Composio, Redis, Daytona, etc.
+     - `TAVILY_API_KEY` (News Truth fact-check; required for Verify)
+     - `DAYTONA_API_KEY` (automation script validation)
+   - Optional: `MINIMAX_API_KEY` or `OPENAI_API_KEY` (voice), `REKA_API_KEY` (video fact-check + jury judge), `YUTORI_API_KEY` (scout + deep research), etc.
 
 4. **Start the backend**
-   - **Backend (required for extension):** port **8001**  
+   - **Backend (required):** port **8001**  
      `run_backend.bat` or:  
      `uvicorn backend.main:app --host 127.0.0.1 --port 8001`
    - **Scraper API (optional):** port **8000**  
@@ -75,24 +119,49 @@ A Chrome extension that helps you browse with clarity: scrape and score article 
 
 ## Usage
 
-- **Toggle sidebar:** `Ctrl+Shift+S` (Windows) / `Cmd+Shift+S` (Mac), or use the extension icon.
-- **Article links:** Open the sidebar; it will scrape the page and show links (with backend on 8001; scraper on 8000 if used).
-- **Automation:** Type a command (e.g. “Click the login button”) and click **Run**, or press Enter.
-- **Voice:** Click the microphone, speak your command, click again to stop. The transcribed text is placed in the command box; click **Run** (or Enter) to execute.
+- **Toggle sidebar:** `Ctrl+Shift+S` (Windows) / `Cmd+Shift+S` (Mac), or use the extension icon
+- **Article links:** Open the sidebar; it scrapes the page and shows links (backend on 8001; scraper on 8000 if used)
+- **Automation:** Type a command (e.g. "Remove all shorts", "Hide the sidebar") and click **Run** or press Enter
+- **Voice:** Click the microphone, speak your command, click again to stop; then **Run** to execute
+- **Verify Truth:** Click the shield icon to fact-check the current page or screenshot
+- **Deep Research:** After verifying, use Deep Research for a claim to run an in-depth Yutori investigation (5–10 min)
+- **Scout:** Create scouts from the sidebar to watch pages for changes
 
 ## Environment
 
 | Variable | Purpose |
 |----------|---------|
 | `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID` | Scraping (Browserbase) |
-| `GOOGLE_API_KEY` | Automation agent (Gemini) |
-| `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Optional: **voice transcription** (tried first) |
-| `OPENAI_API_KEY` | Optional: ad removal + **voice transcription (Whisper fallback)** |
-| `COMPOSIO_API_KEY`, `COMPOSIO_ENTITY_ID` | Optional: Gmail, Docs, Notion, Calendar, etc. |
+| `GOOGLE_API_KEY` | Automation (Gemini), News Truth Judge |
+| `TAVILY_API_KEY` | News Truth – Fact Hunter search |
+| `DAYTONA_API_KEY` | Automation – script validation |
+| `REKA_API_KEY` | Video fact-check (Reka Vision), Truth Judge jury |
+| `YUTORI_API_KEY` | Scout (page watching), Deep Research |
+| `BEM_API_KEY` | News Truth – claim extraction (optional; Gemini fallback) |
+| `FASTINO_API_KEY` | PII redaction, claim extraction, safety classification |
+| `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Voice transcription (preferred) |
+| `OPENAI_API_KEY` | Voice transcription (Whisper fallback) |
+| `COMPOSIO_API_KEY`, `COMPOSIO_ENTITY_ID` | Gmail, Docs, Sheets, Notion, Calendar |
 | `REDIS_URL` | Optional: cache scrape results |
-| `BEM_API_KEY`, `TAVILY_API_KEY` | News Truth (Verify Truth / fact-check) |
 
 Full list and comments are in `.env.example`. Do not commit `.env`.
+
+## API Endpoints
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /automate` | Run automation pipeline (body: url, command, page_context) |
+| `POST /scrape` | Scrape URL (body: url, refresh_cache?) |
+| `GET /scrape` | Scrape URL (query: url) |
+| `POST /verify` | Fact-check page, screenshot, or video (body: url, content?, image_base64?) |
+| `POST /verify/deep-research` | Start deep research for a claim |
+| `GET /verify/deep-research/{task_id}` | Poll deep research result |
+| `POST /scout` | Create scout to watch a page |
+| `GET /scout/list` | List scouts |
+| `DELETE /scout/{id}` | Delete scout |
+| `POST /voice/transcribe` | Transcribe voice audio |
+| `GET /health` | Health check |
+| `GET /health/truth` | Truth config diagnostic |
 
 ## License
 

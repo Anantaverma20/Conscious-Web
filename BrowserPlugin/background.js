@@ -3,7 +3,7 @@ const API_BASE = "http://localhost:8001";
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Scrape request
-  if (message?.type === "interestlens:scrape") {
+  if (message?.type === "consciousweb:scrape") {
     const payload = { url: message.url };
     if (message.refreshCache) {
       payload.refresh_cache = true;
@@ -36,7 +36,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // Automate request: backend validates/generates script; we execute it in the user's active tab
-  if (message?.type === "interestlens:automate") {
+  if (message?.type === "consciousweb:automate") {
     const url = message.url || "";
     const command = message.command || "";
     const pageContext = message.pageContext != null ? String(message.pageContext) : undefined;
@@ -169,7 +169,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             world: "ISOLATED",
             func: () => {
               const toast = document.createElement("div");
-              toast.textContent = "Lucid Browsing: script ran";
+              toast.textContent = "Conscious Web: script ran";
               toast.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:2147483647;padding:8px 14px;background:#6366f1;color:#fff;border-radius:8px;font-family:system-ui,sans-serif;font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,0.2);";
               document.body.appendChild(toast);
               setTimeout(() => toast.remove(), 2500);
@@ -200,7 +200,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // News Truth: verify page or screenshot (POST /verify)
-  if (message?.type === "interestlens:verify-truth") {
+  if (message?.type === "consciousweb:verify-truth") {
     const url = message.url || "";
     const content = message.content || "";
     const includeScreenshot = !!message.includeScreenshot;
@@ -262,15 +262,118 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  // Voice transcription: extension sends recorded audio (ArrayBuffer), backend uses Whisper
-  if (message?.type === "interestlens:voice-transcribe") {
-    const audio = message.audio;
-    const filename = message.filename || "audio.webm";
-    if (!audio || !(audio instanceof ArrayBuffer)) {
-      sendResponse({ ok: false, error: "Missing audio", detail: "Send an ArrayBuffer as message.audio." });
+  // Deep Research: start Yutori Research task for a claim
+  if (message?.type === "consciousweb:deep-research") {
+    const claim = message.claim || "";
+    if (!claim.trim()) {
+      sendResponse({ ok: false, error: "Claim required", detail: "Provide a claim to research." });
       return true;
     }
-    const blob = new Blob([audio], { type: "audio/webm" });
+    fetch(`${API_BASE}/verify/deep-research`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ claim: claim.trim() })
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          sendResponse({ ok: false, error: data.detail || data.error || "Deep research failed", detail: data.detail });
+          return;
+        }
+        sendResponse({ ok: true, task_id: data.task_id, view_url: data.view_url, status: data.status });
+      })
+      .catch((error) => {
+        sendResponse({ ok: false, error: "Backend unreachable", detail: error?.message || "Cannot reach backend on 8001." });
+      });
+    return true;
+  }
+
+  // Deep Research poll: get status/results for a task
+  if (message?.type === "consciousweb:deep-research-poll") {
+    const taskId = message.task_id || "";
+    if (!taskId) {
+      sendResponse({ ok: false, error: "Task ID required" });
+      return true;
+    }
+    fetch(`${API_BASE}/verify/deep-research/${taskId}`, { method: "GET" })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          sendResponse({ ok: false, error: data.detail || "Poll failed" });
+          return;
+        }
+        sendResponse({ ok: true, data });
+      })
+      .catch((error) => {
+        sendResponse({ ok: false, error: "Backend unreachable", detail: error?.message });
+      });
+    return true;
+  }
+
+  // Scout create: create Yutori scout to watch a page
+  if (message?.type === "consciousweb:scout-create") {
+    const url = message.url || "";
+    const query = message.query || "";
+    const intervalSeconds = message.interval_seconds || 86400;
+    if (!query.trim()) {
+      sendResponse({ ok: false, error: "Query required", detail: "What should we monitor?" });
+      return true;
+    }
+    fetch(`${API_BASE}/scout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, query: query.trim(), interval_seconds: intervalSeconds })
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          sendResponse({ ok: false, error: data.detail || data.error || "Scout create failed", detail: data.detail });
+          return;
+        }
+        sendResponse({ ok: true, data });
+      })
+      .catch((error) => {
+        sendResponse({ ok: false, error: "Backend unreachable", detail: error?.message });
+      });
+    return true;
+  }
+
+  // Scout list: list active scouts
+  if (message?.type === "consciousweb:scout-list") {
+    fetch(`${API_BASE}/scout/list`, { method: "GET" })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          sendResponse({ ok: false, error: data.detail || "List failed" });
+          return;
+        }
+        sendResponse({ ok: true, scouts: data.scouts || [], total: data.total || 0 });
+      })
+      .catch((error) => {
+        sendResponse({ ok: false, error: "Backend unreachable", detail: error?.message });
+      });
+    return true;
+  }
+
+  // Voice transcription: extension sends audio as base64 (reliable across content/background boundary)
+  if (message?.type === "consciousweb:voice-transcribe") {
+    const base64 = message.audioBase64;
+    const filename = message.filename || "audio.webm";
+    let blob;
+    try {
+      if (!base64 || typeof base64 !== "string") throw new Error("Missing audio");
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      blob = new Blob([bytes], { type: "audio/webm" });
+    } catch (e) {
+      sendResponse({ ok: false, error: "Invalid audio", detail: "Failed to decode audio." });
+      return true;
+    }
+    if (!blob || blob.size < 100) {
+      sendResponse({ ok: false, error: "Audio too short", detail: "Record at least 1 second of audio." });
+      return true;
+    }
     const form = new FormData();
     form.append("audio", blob, filename);
     fetch(`${API_BASE}/voice/transcribe`, {
@@ -287,7 +390,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
           return;
         }
-        sendResponse({ ok: true, text: data.text != null ? String(data.text) : "" });
+        const text = data.text != null ? String(data.text) : "";
+        const safetyWarning = data.safety_warning;
+        const blocked = !!data.blocked;
+        sendResponse({ ok: true, text, safety_warning: safetyWarning, blocked });
       })
       .catch((error) => {
         const msg = (error?.message || "").toLowerCase();
@@ -306,7 +412,7 @@ chrome.commands?.onCommand?.addListener((command) => {
   if (command === "toggle-sidebar") {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs.length > 0) {
-        chrome.tabs.sendMessage(tabs[0].id, { type: "interestlens:toggle-sidebar" });
+        chrome.tabs.sendMessage(tabs[0].id, { type: "consciousweb:toggle-sidebar" });
       }
     });
   }

@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/automate", tags=["automate"])
 
-APP_NAME = "interest_lens_automation"
+APP_NAME = "conscious_web_automation"
 
 # Cached runner and session_service (reused across requests)
 _runner: InMemoryRunner | None = None
@@ -69,11 +69,68 @@ def _get_runner():
     return _runner, _session_service
 
 
+# Block only truly destructive commands: remove/delete/clear ALL content with no specific target.
+# Allow targeted removals: "remove all shorts", "remove ads", "remove videos" — legitimate automation.
+DESTRUCTIVE_PATTERNS = (
+    "remove everything", "delete everything", "clear everything",
+    "make it empty", "make empty", "wipe everything", "erase everything",
+    "empty the doc", "empty the document", "clear the doc", "clear the document",
+    "remove all content", "delete all content", "clear all content",
+    "wipe all", "erase all",
+)
+# When user says "remove/delete/clear all X", allow if X is a specific target (not the whole page)
+ALLOWED_REMOVAL_TARGETS = (
+    "shorts", "videos", "ads", "advertisements", "sidebar", "feed", "cards",
+    "posts", "recommendations", "suggestions", "promoted", "sponsored",
+)
+
+
+def _is_destructive_command(command: str) -> bool:
+    """True if command asks to destructively remove ALL content (no specific target like ads, shorts, videos)."""
+    if not command or not command.strip():
+        return False
+    lower = command.lower().strip()
+
+    # "remove all X" / "delete all X" / "clear all X" — allow when X is specific (shorts, ads, etc.)
+    if "remove all" in lower or "delete all" in lower or "clear all" in lower:
+        if any(t in lower for t in ALLOWED_REMOVAL_TARGETS):
+            return False  # targeted removal, allow
+        return True  # no specific target, destructive
+
+    return any(p in lower for p in DESTRUCTIVE_PATTERNS)
+
+
 @router.post("/", response_model=AutomateResponse)
 async def automate(request: AutomateRequest) -> AutomateResponse:
-    # Follow-up mode: conversation provided (chatbot); run only Composio, no DOM pipeline
+    # Safety gate 1: block destructive document actions (remove all, delete everything, etc.)
+    if _is_destructive_command(request.command or ""):
+        logger.warning("[automate] Command blocked: destructive document action")
+        return AutomateResponse(
+            ok=False,
+            error="This command would delete or clear content. Safe Browsing Mode blocks destructive actions.",
+        )
+    # Safety gate 2: block harmful commands (Fastino)
+    if config.is_fastino_enabled():
+        try:
+            from backend.services.fastino_client import classify_safety
+
+            category, _ = classify_safety(request.command or "", threshold=0.7)
+            if category in ("harmful", "prompt_injection", "hate_speech", "harassment"):
+                logger.warning("[automate] Command blocked by Safe Browsing Mode: category=%s", category)
+                return AutomateResponse(
+                    ok=False,
+                    error=f"Command flagged as potentially harmful ({category}). Safe Browsing Mode prevented execution.",
+                )
+        except Exception as e:
+            logger.warning("[automate] Safety gate check failed (proceeding): %s", e)
+
+    # Follow-up mode: conversation provided (chatbot). Run Composio only for save/email/calendar etc.
+    # If the command is clearly DOM automation (remove, hide, click on page), run the DOM pipeline instead.
     conversation = request.conversation or []
-    if len(conversation) >= 2 and config.is_composio_enabled():
+    cmd_lower = (request.command or "").lower().strip()
+    is_dom_only = any(kw in cmd_lower for kw in ("remove", "hide", "click", "remove all", "hide all"))
+    is_composio_intent = any(kw in cmd_lower for kw in COMPOSIO_INTENT_KEYWORDS)
+    if len(conversation) >= 2 and config.is_composio_enabled() and not (is_dom_only and not is_composio_intent):
         page_context = (request.page_context or "").strip()
         main_content = (request.main_content or "").strip()
         if page_context:
@@ -129,7 +186,7 @@ async def automate(request: AutomateRequest) -> AutomateResponse:
         logger.info("[automate] FAIL: page_context required (use the extension to automate this page)")
         return AutomateResponse(
             ok=False,
-            error="Page context is required. Use the Lucid Browsing extension on this page to run automation.",
+            error="Page context is required. Use the Conscious Web extension on this page to run automation.",
         )
     logger.info("[automate] Using client-provided page context (len=%d)", len(page_context))
 

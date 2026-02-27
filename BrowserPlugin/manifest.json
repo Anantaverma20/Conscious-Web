@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Lucid Browsing",
+  "name": "Conscious Web",
   "version": "2.0.0",
   "description": "Scrape pages and view article links via the Browserbase API.",
   "icons": {
@@ -36,7 +36,7 @@
         "default": "Ctrl+Shift+S",
         "mac": "Command+Shift+S"
       },
-      "description": "Toggle Lucid Browsing sidebar"
+      "description": "Toggle Conscious Web sidebar"
     }
   },
   "web_accessible_resources": [
