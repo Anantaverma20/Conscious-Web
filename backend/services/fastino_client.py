@@ -61,17 +61,19 @@ def redact_pii(
     }
 
     try:
-        with httpx.Client(timeout=25.0) as client:
+        logger.info("Fastino PII: calling %s", FASTINO_RUN_URL)
+        with httpx.Client(timeout=30.0) as client:
             resp = client.post(
                 FASTINO_RUN_URL,
                 headers={"x-api-key": key, "Content-Type": "application/json"},
                 json=payload,
             )
         if resp.status_code != 200:
-            logger.warning("Fastino PII returned %s: %s", resp.status_code, resp.text[:200])
+            logger.warning("Fastino PII returned %s: %s", resp.status_code, resp.text[:300])
             return text
 
         data = resp.json()
+        # API returns list of { input, output: { redacted_text, entities }, status }
         if isinstance(data, list) and data:
             out = data[0].get("output", {})
             redacted = out.get("redacted_text")
@@ -81,6 +83,55 @@ def redact_pii(
     except Exception as e:
         logger.warning("Fastino PII failed: %s", e)
         return text
+
+
+def redact_pii_with_debug(text: str) -> tuple[str, dict]:
+    """
+    Same as redact_pii but returns (result, debug_info) for health check.
+    debug_info: { status_code, response_type, response_preview } (no secrets).
+    """
+    key = _get_api_key()
+    if not key or not text:
+        return text, {"error": "no_api_key_or_text"}
+
+    types = DEFAULT_PII_ENTITY_TYPES
+    payload = {
+        "model_id": _get_pii_model_id(),
+        "input": [{"text": text[:32000], "parameters": {"entity_types": types, "threshold": 0.3}}],
+    }
+    debug: dict = {}
+
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(
+                FASTINO_RUN_URL,
+                headers={"x-api-key": key, "Content-Type": "application/json"},
+                json=payload,
+            )
+        debug["status_code"] = resp.status_code
+        if resp.status_code != 200:
+            debug["response_preview"] = (resp.text or "")[:400]
+            return text, debug
+
+        data = resp.json()
+        debug["response_type"] = type(data).__name__
+        if isinstance(data, list):
+            debug["list_len"] = len(data)
+            if data:
+                first = data[0]
+                debug["first_keys"] = list(first.keys()) if isinstance(first, dict) else []
+                out = first.get("output") if isinstance(first, dict) else None
+                if isinstance(out, dict):
+                    debug["output_keys"] = list(out.keys())
+                    redacted = out.get("redacted_text")
+                    if isinstance(redacted, str):
+                        return redacted, debug
+        elif isinstance(data, dict):
+            debug["dict_keys"] = list(data.keys())
+        return text, debug
+    except Exception as e:
+        debug["error"] = str(e)[:200]
+        return text, debug
 
 
 def extract_entities(

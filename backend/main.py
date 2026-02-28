@@ -78,6 +78,7 @@ async def root():
             "GET /scrape": "Scrape URL (query: url)",
             "GET /health": "Health check",
             "GET /health/truth": "Truth config diagnostic (yutori_enabled, etc.)",
+            "GET /health/fastino": "Test Fastino PII API connectivity",
             "POST /verify": "News Truth – fact-check page, screenshot, or video (body: url, content?, image_base64?; routes by content)",
             "POST /verify/deep-research": "Start deep research for a claim (body: claim)",
             "GET /verify/deep-research/{task_id}": "Poll deep research result",

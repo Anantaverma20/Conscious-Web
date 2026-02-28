@@ -156,6 +156,33 @@ async def health_truth():
     }
 
 
+@router.get("/health/fastino")
+async def health_fastino():
+    """
+    Test Fastino PII API connectivity. Runs a minimal redaction request.
+    Use this to verify the API key and endpoint work (checks "LAST USED" on Fastino dashboard).
+    """
+    if not os.getenv("FASTINO_API_KEY", "").strip():
+        return {"ok": False, "message": "FASTINO_API_KEY not set in .env"}
+    try:
+        from backend.services.fastino_client import redact_pii_with_debug
+
+        test_text = "Contact Jamie Smith at jamie@example.com"
+        result, debug = redact_pii_with_debug(test_text)
+        # Success: PII should be redacted (e.g. <FULL_NAME>, <EMAIL_ADDRESS>)
+        if result != test_text and ("<" in result or ">" in result):
+            return {"ok": True, "message": "Fastino PII API responding", "sample_output": result[:80]}
+        if result == test_text:
+            return {
+                "ok": False,
+                "message": "Fastino returned original text (API error or wrong model_id)",
+                "debug": debug,
+            }
+        return {"ok": True, "message": "Fastino responded", "sample_output": result[:80]}
+    except Exception as e:
+        return {"ok": False, "message": str(e)[:200]}
+
+
 @router.post("/verify/deep-research")
 async def start_deep_research(request: DeepResearchRequest):
     """
